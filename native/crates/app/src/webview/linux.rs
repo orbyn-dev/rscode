@@ -518,7 +518,16 @@ pub(super) struct Native {
 }
 
 impl Native {
-    pub(super) fn new(_window: &Window, resources: Rc<Resources>, url: String) -> Self {
+    pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
+        Self::new_with_script(window, resources, url, None)
+    }
+
+    /// An Orbyn loopback webview injecting `init_script` at document start.
+    pub(super) fn new_orbyn(window: &Window, resources: Rc<Resources>, url: String, init_script: String) -> Self {
+        Self::new_with_script(window, resources, url, Some(init_script))
+    }
+
+    fn new_with_script(_window: &Window, resources: Rc<Resources>, url: String, custom_script: Option<String>) -> Self {
         let context = WebContext::new_ephemeral();
         let (certificate, tls) = proxy_certificate();
         let proxy = gio::SocketService::new();
@@ -543,7 +552,8 @@ impl Native {
             let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
             resources.receive(&text);
         });
-        content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+        let source = custom_script.as_deref().unwrap_or(BRIDGE_SCRIPT);
+        content.add_script(&UserScript::new(source, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The page background shows until the host page paints, as the transparent iframe does upstream.

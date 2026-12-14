@@ -115,6 +115,19 @@ pub struct ColorThemeEntry {
 }
 
 impl ColorThemeEntry {
+    /// A standalone color theme JSON file registered outside an extension (e.g. bundled Orbyn themes).
+    pub fn from_file(settings_id: String, label: String, kind: ThemeKind, path: PathBuf) -> Self {
+        ColorThemeEntry {
+            settings_id,
+            label,
+            description: None,
+            kind,
+            extension_id: String::new(),
+            path,
+            extension_colors: Arc::new(HashMap::new()),
+        }
+    }
+
     pub fn load(&self) -> anyhow::Result<Theme> {
         #[cfg(test)]
         if self.extension_colors.is_empty() && self.path.starts_with(env!("VSCODE_SRC")) {

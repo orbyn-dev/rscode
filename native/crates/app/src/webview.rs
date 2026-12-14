@@ -116,6 +116,34 @@ impl Webview {
         Webview { native, resources, pending: Some(Vec::new()) }
     }
 
+    /// A persistent loopback webview for the Orbyn ADE host: validates `url` is `http://127.0.0.1:<port>` or
+    /// `http://localhost:<port>`, loads it directly, and injects `init_script` at document start.
+    pub fn new_orbyn(url: String, init_script: String, window: &mut gpui::Window, cx: &mut gpui::App, events: UnboundedSender<WebviewEvent>) -> Option<Self> {
+        let (validated_url, origin) = validate_orbyn_loopback_url(&url)?;
+        let resources = Rc::new(Resources { id: "orbyn-ade".to_string(), pre_dir: PathBuf::new(), roots: RefCell::new(Vec::new()), events });
+        #[cfg(target_os = "macos")]
+        let native = {
+            let _ = origin;
+            Native::element_orbyn(window, cx, resources.clone(), validated_url, init_script)
+        };
+        #[cfg(target_os = "windows")]
+        let native = {
+            let _ = cx;
+            Native::new_orbyn(window, resources.clone(), validated_url, origin, init_script)
+        };
+        #[cfg(target_os = "linux")]
+        let native = {
+            let _ = (cx, origin);
+            Native::new_orbyn(window, resources.clone(), validated_url, init_script)
+        };
+        Some(Webview { native, resources, pending: None })
+    }
+
+    /// Evaluates JavaScript directly in the webview's main frame.
+    pub fn evaluate(&self, script: &str) {
+        self.native.evaluate(script);
+    }
+
     /// The element that shows a webview made by `new_element` on macOS.
     pub fn element(&self) -> Option<gpui::NativeView> {
         #[cfg(target_os = "macos")]
@@ -302,6 +330,30 @@ fn reason(status: u16) -> &'static str {
 
 fn is_subdomain(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Validates that `raw` is a loopback HTTP URL (`http://127.0.0.1:<port>` or `http://localhost:<port>`) with no
+/// credentials, returning `(normalized_url, origin)`.
+pub fn validate_orbyn_loopback_url(raw: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let port = parsed.port()?;
+    let host = match parsed.host_str()? {
+        "127.0.0.1" => "127.0.0.1",
+        "localhost" => "localhost",
+        _ => return None,
+    };
+    let origin = format!("http://{host}:{port}");
+    Some((parsed.as_str().to_owned(), origin))
+}
+
+/// Exact origin comparison (`scheme://host:port`) used by Windows WebView2 `WebMessageReceived` for Orbyn webviews.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_exact_origin(source_url: &str, expected_origin: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(source_url) else { return false };
+    parsed.origin().ascii_serialization() == expected_origin
 }
 
 /// base/browser/iframe.ts `parentOriginHash`: SHA-256 of `{"parentOrigin":…,"salt":…}` in base 32, 52 digits.

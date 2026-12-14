@@ -114,9 +114,18 @@ pub(super) struct Native {
 
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
+        Self::new_with_options(window, resources, url, None, None)
+    }
+
+    /// An Orbyn loopback webview allowing `WebMessageReceived` from `allowed_origin` and injecting `init_script`.
+    pub(super) fn new_orbyn(window: &Window, resources: Rc<Resources>, url: String, allowed_origin: String, init_script: String) -> Self {
+        Self::new_with_options(window, resources, url, Some(allowed_origin), Some(init_script))
+    }
+
+    fn new_with_options(window: &Window, resources: Rc<Resources>, url: String, allowed_origin: Option<String>, custom_script: Option<String>) -> Self {
         let parent = gpui_hwnd(window);
         let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
-        create(host.clone(), resources, url);
+        create(host.clone(), resources, url, allowed_origin, custom_script);
         Native { host, parent }
     }
 
@@ -190,7 +199,7 @@ impl Drop for Native {
 }
 
 /// Makes the environment, then the controller in `host`, then loads `url` once the bridge script is in place.
-fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
+fn create(host: Rc<Host>, resources: Rc<Resources>, url: String, allowed_origin: Option<String>, custom_script: Option<String>) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
         result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
@@ -203,7 +212,7 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
             result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-            attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
+            attach(&host, &controller_environment, controller, resources, url, allowed_origin, custom_script).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         // SAFETY: the host window is alive: `closed` is not set.
         unsafe { environment.CreateCoreWebView2Controller(hwnd, &made) }.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
@@ -223,7 +232,7 @@ fn data_folder() -> HSTRING {
     }
 }
 
-fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String) -> windows::core::Result<()> {
+fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String, allowed_origin: Option<String>, custom_script: Option<String>) -> windows::core::Result<()> {
     // SAFETY: WebView2 calls on GPUI's main thread, the thread of every object here.
     unsafe {
         if host.closed.get() {
@@ -260,8 +269,13 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 let Some(args) = args else { return Ok(()) };
                 let mut source = PWSTR::null();
                 args.Source(&mut source)?;
-                // Only the host page talks to the workbench, not a site the top frame navigated to.
-                if !https_url_parts(&take_pwstr(source)).is_some_and(|(host, ..)| is_subdomain(&host, HOST_SITE)) {
+                // Only the host page (or the exact Orbyn loopback origin) talks to the workbench, not a site the top frame navigated to.
+                let source_url = take_pwstr(source);
+                let allowed = match &allowed_origin {
+                    Some(origin) => super::is_exact_origin(&source_url, origin),
+                    None => https_url_parts(&source_url).is_some_and(|(host, ..)| is_subdomain(&host, HOST_SITE)),
+                };
+                if !allowed {
                     return Ok(());
                 }
                 let mut text = PWSTR::null();
@@ -317,7 +331,11 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             result?;
             loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
-        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
+        let script = match custom_script {
+            Some(extra) => format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {extra} }}"),
+            None => bridge_script(),
+        };
+        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added)?;
 
         if let Some(frame) = host.frame.get() {
             fit(&controller, frame);

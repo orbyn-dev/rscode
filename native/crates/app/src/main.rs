@@ -86,6 +86,7 @@ mod outline_model;
 mod metered_connection;
 mod notebook;
 mod notifications;
+mod orbyn;
 mod output;
 mod perf;
 mod power;
@@ -517,7 +518,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         None => settings_theme(&extensions, &settings, cx)?,
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
-    let color_themes = theme::color_themes(&extensions)?;
+    let mut color_themes = theme::color_themes(&extensions)?;
+    color_themes.extend(orbyn::load_orbyn_themes());
     let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
 
@@ -576,7 +578,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.extension_host_debug = host_debug.clone();
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
-                workbench.load_keybindings(keybindings::default_keybindings(&extensions), keybindings_file.clone());
+                let mut default_keybindings = keybindings::default_keybindings(&extensions);
+                if orbyn::is_enabled() {
+                    default_keybindings.extend(orbyn::default_keybindings());
+                }
+                workbench.load_keybindings(default_keybindings, keybindings_file.clone());
                 // The watchers' errors prompt on a later turn (workspace_watcher.rs `watch_errors`), after
                 // `restore_workspace_state` below.
                 workbench.watch_settings_files(window, cx);
@@ -594,6 +600,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.file_icons = file_icons;
                 workbench.product_icons = product_icons::settings_product_icons(&extensions, &settings.lock().unwrap());
                 workbench.color_themes = color_themes;
+                workbench.init_orbyn(window, cx);
                 workbench.set_tree_views(&extensions, cx);
                 extension_point_messages::report(&extensions);
                 workbench.host.set_running_extensions(&extensions);

@@ -39,7 +39,7 @@ pub fn supported() -> bool {
 
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
-        let view = web_view(resources, url);
+        let view = web_view(resources, url, None);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
         Native { view, element: None }
@@ -49,7 +49,16 @@ impl Native {
     /// cursor is the page's while the pointer is over it. A child view of GPUI's view, as `new` makes, shows GPUI's
     /// arrow there: GPUI's cursor rect covers the whole window.
     pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
-        let view = web_view(resources, url);
+        Self::element_with_script(window, cx, resources, url, None)
+    }
+
+    /// An Orbyn loopback webview drawn as a GPUI `NativeView` element, injecting `init_script` at document start.
+    pub(super) fn element_orbyn(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String, init_script: String) -> Self {
+        Self::element_with_script(window, cx, resources, url, Some(init_script))
+    }
+
+    fn element_with_script(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String, custom_script: Option<String>) -> Self {
+        let view = web_view(resources, url, custom_script.as_deref());
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
@@ -167,7 +176,7 @@ impl Native {
 }
 
 /// A WKWebView loading `url`, with the scheme and message handlers that answer it.
-fn web_view(resources: Rc<Resources>, url: String) -> View {
+fn web_view(resources: Rc<Resources>, url: String, custom_script: Option<&str>) -> View {
     let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
     allow_https_scheme_handler();
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
@@ -190,7 +199,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
-        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
+        let source = custom_script.unwrap_or(BRIDGE_SCRIPT);
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(source), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
     }
     // SAFETY: main thread; the view copies `configuration`.

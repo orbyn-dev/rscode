@@ -658,6 +658,8 @@ pub struct Workbench {
     testing_peek: Option<testing_peek::TestingPeek>,
     multi_diff_layout_logs: Vec<editor_view::multi_diff_editor_view::MultiDiffLayoutLog>,
     multi_diff_sash: editor_view::multi_diff_editor_view::MultiDiffSash,
+    /// Isolated Orbyn ADE <-> IDE host state (active only when `ORBYN_ADE_URL` is set).
+    pub(crate) orbyn: Option<crate::orbyn::OrbynHost>,
 }
 
 impl Render for Workbench {
@@ -726,22 +728,30 @@ impl Render for Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
-        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let native_menu_bar = self.native_menu_bar(window, cx);
-        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
-        let grid = div()
-            .absolute()
-            .left(px(inset))
-            .top(px(inset))
-            .w(viewport.width)
-            .h(viewport.height)
-            .flex()
-            .flex_col()
-            .children(native_menu_bar)
-            .children(title_bar)
-            .children(self.banner_part(window, cx))
-            .child(self.middle_section(viewport, window, cx))
-            .children(status_bar);
+        if let Some(orbyn) = &self.orbyn {
+            orbyn.sync_visibility();
+        }
+        let orbyn_fullscreen = self.orbyn.as_ref().filter(|orbyn| orbyn.is_ade_fullscreen()).and_then(|orbyn| orbyn.webview_element(self.shell_background(window.is_window_active())));
+        let grid = if let Some(ade_view) = orbyn_fullscreen {
+            div().absolute().left(px(inset)).top(px(inset)).w(viewport.width).h(viewport.height).flex().flex_col().children(native_menu_bar).child(ade_view)
+        } else {
+            let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
+            let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
+            div()
+                .absolute()
+                .left(px(inset))
+                .top(px(inset))
+                .w(viewport.width)
+                .h(viewport.height)
+                .flex()
+                .flex_col()
+                .children(native_menu_bar)
+                .children(title_bar)
+                .children(self.banner_part(window, cx))
+                .child(self.middle_section(viewport, window, cx))
+                .children(status_bar)
+        };
         let modal_editor = self.modal_group_widget(window, cx);
         let profile_icon_picker = self.profile_icon_picker(window, cx);
         // The overlays show in the active window of the workbench, this one unless an editor window is.
@@ -819,6 +829,7 @@ impl Workbench {
         let mut workbench = Workbench {
             theme,
             color_themes: Vec::new(),
+            orbyn: None,
             extensions: Vec::new(),
             app_root,
             folder: workspace.map(|workspace| FileTree::new(workspace, settings.clone())),
@@ -1274,6 +1285,11 @@ impl Workbench {
     /// The opened folders, which quick pick items show their resource paths relative to.
     pub fn workspace(&self) -> Option<&Workspace> {
         self.folder.as_ref().map(|tree| &tree.workspace)
+    }
+
+    /// Shows or hides `Part::AuxiliaryBar` (used by `orbyn.rs` when toggling IDE dock visibility).
+    pub(crate) fn set_auxiliary_bar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.set_part_hidden(layout::Part::AuxiliaryBar, !visible, cx);
     }
 
     /// A single click opens a preview editor and keeps the focus in the Explorer, a double click opens a pinned
